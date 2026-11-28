@@ -6,7 +6,7 @@
 
 **Architecture:** Núcleo puro em `src/core/` (sem dependências, testado com `node --test`), que recebe uma `Intencao` já extraída e um `Repositorio` (interface) e devolve as respostas. Adaptadores finos em `src/adapters/` para WhatsApp Cloud API, Gemini (REST) e Postgres (Drizzle). Next.js só hospeda as rotas.
 
-**Tech Stack:** Node 22, TypeScript 5, Next.js 16.4.3 + React 19, drizzle-orm + pg, Neon Postgres, WhatsApp Cloud API v21.0, Gemini API (`gemini-2.5-flash`) via fetch.
+**Tech Stack:** Node 22, TypeScript 5, Next.js 16.4.3 + React 19, drizzle-orm + pg, Neon Postgres, WhatsApp Cloud API v23.0, Gemini API (`gemini-2.5-flash`) via fetch.
 
 **Spec:** `docs/superpowers/specs/2026-11-27-copiloto-mei-design.md`
 
@@ -203,7 +203,7 @@ export function baixarMidia(mediaId: string, token: string, f?: typeof fetch): P
 export function interpretar(entrada: { texto: string } | { audioBase64: string; mimeType: string }, apiKey: string, f?: typeof fetch): Promise<{ intencao: Intencao; texto: string }>;
 ```
 - Gemini: `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent` com header `x-goog-api-key`, `generationConfig.responseMimeType: "application/json"` e `responseSchema` com `{ transcricao, tipo, cliente, valor, descricao, periodo, chave }`; prompt diz que `valor` é em reais e nunca deve ser inventado. Resultado passa por `validarIntencao`; `texto` = transcrição (áudio) ou o próprio texto.
-- Graph API: `https://graph.facebook.com/v21.0/{phone-number-id}/messages` (`messaging_product: "whatsapp"`, `type: "text"`, `text.preview_url: true`); mídia em dois passos (GET `/{media-id}` → `url`, GET `url` com Bearer).
+- Graph API: `https://graph.facebook.com/v23.0/{phone-number-id}/messages` (`messaging_product: "whatsapp"`, `type: "text"`, `text.preview_url: true`); mídia em dois passos (GET `/{media-id}` → `url`, GET `url` com Bearer).
 
 - [ ] **Step 1: Testes falhando.** Payloads de exemplo da Meta (texto, áudio, contacts com `phones[0].phone`, status sem `messages` → `[]`, payload malformado → `[]`). Assinatura correta → true; alterada/ausente → false. `enviarTexto`/`baixarMidia`/`interpretar` com `fetch` falso verificando URL, headers e corpo. `interpretar` com resposta do Gemini que não é JSON, com `candidates` vazio ou com HTTP 500 → `{ intencao: { tipo: "nao_entendi" }, texto: "" }` (sem lançar).
 - [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Adiciona adaptadores do WhatsApp Cloud API e do Gemini".
