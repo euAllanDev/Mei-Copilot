@@ -1,231 +1,224 @@
-# Copiloto do MEI — MVP Implementation Plan
+# Copiloto do MEI — MVP Implementation Plan (v2: app próprio + WhatsApp)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** O MEI manda texto ou áudio no WhatsApp e o Copiloto registra caixa e fiado, responde resumos, gera cobrança com Pix copia e cola e lembra do DAS — ponta a ponta, custo zero.
+**Goal:** PWA em que o MEI anota (voz, texto ou formulário) caixa e fiado, vê quem cobrar hoje, cobra com Pix por uma página acompanhada, vê estatísticas e lembra do DAS; depois, anota também pelo WhatsApp.
 
-**Architecture:** Núcleo puro em `src/core/` (sem dependências, testado com `node --test`), que recebe uma `Intencao` já extraída e um `Repositorio` (interface) e devolve as respostas. Adaptadores finos em `src/adapters/` para WhatsApp Cloud API, Gemini (REST) e Postgres (Drizzle). Next.js só hospeda as rotas.
+**Architecture:** Núcleo puro em `src/core/` (sem dependências, testado com `node --test`) com toda regra de dinheiro, datas, saldos, cobrança e estatísticas. Adaptadores finos em `src/adapters/` (Groq, WhatsApp, Postgres, Web Push). Next.js App Router para telas, server actions e rotas.
 
-**Tech Stack:** Node 22, TypeScript 5, Next.js 16.4.3 + React 19, drizzle-orm + pg, Neon Postgres, WhatsApp Cloud API v23.0, Gemini API (`gemini-2.5-flash`) via fetch.
+**Tech Stack:** Node 22, TypeScript 5, Next.js 16.4.3 + React 19, drizzle-orm + pg, Neon, Auth.js (next-auth v5, Google), Groq API (Whisper `whisper-large-v3-turbo` + modelo de texto com JSON), `qrcode`, `web-push`, WhatsApp Cloud API v25.0.
 
 **Spec:** `docs/superpowers/specs/2026-11-27-copiloto-mei-design.md`
 
 ## Global Constraints
 
-- Dinheiro sempre em centavos inteiros (`number`, inteiro > 0); formatação só na borda (`R$ 1.250,50`).
-- `src/core/**` não importa nada além de outros arquivos de `src/core/` e `node:*`; imports com extensão `.ts`; proibido `enum`, `namespace`, parameter properties (código precisa rodar com `--experimental-strip-types`).
-- Testes do núcleo: `npm test` = `node --experimental-strip-types --test "src/**/*.test.ts"`; devem passar sem `npm install`.
+- Dinheiro sempre em centavos inteiros (> 0 em lançamentos); formatação só na borda (`R$ 1.250,50`).
+- `src/core/**` só importa `src/core/**` e `node:*`; imports com extensão `.ts`; proibido `enum`, `namespace`, parameter properties.
+- `npm test` = `node --experimental-strip-types --test "src/**/*.test.ts"`; passa sem `npm install`.
 - `tsconfig.json`: `"allowImportingTsExtensions": true`, `"noEmit": true`, `"strict": true`.
-- Fuso: `America/Sao_Paulo` para "hoje/semana/mês" e para o DAS.
-- Telefones guardados só com dígitos, formato `55DDDNNNNNNNNN`.
-- Nenhum segredo no repositório; tudo em `.env.local` (ver `.env.example`).
-- Textos ao usuário em português simples; sem gravar nada quando faltar valor ou cliente.
+- Fuso `America/Sao_Paulo` (UTC−3 fixo) para "hoje", períodos, promessas e DAS. Datas de dia como string `AAAA-MM-DD`.
+- Telefones só dígitos, `55DDDNNNNNNNN(N)`.
+- Nada é salvo a partir de IA sem confirmação ("Confere?" no app ou botão "Salvar" no WhatsApp).
+- Página pública `/c/<token>` mostra só nome do negócio, primeiro nome do cliente, valor e Pix.
+- Segredos só em `.env.local`/Vercel (`.env.example` lista nomes). Textos em português simples; botões grandes.
 - Commits direto na `main`, mensagem em português no imperativo.
 
 ## Review Focus
 
-1. Meta reenvia o mesmo webhook (timeout/retry) → a mensagem é processada uma única vez (idempotência por `wa_message_id`). Teste na Task 6.
-2. Nome com homônimos ("Maria" com duas Marias cadastradas) → pergunta qual, guarda pendência, conclui com "2" ou com o nome. Teste na Task 6.
-3. Valor ausente ou zero/negativo vindo da IA ("a Maria levou fiado") → pergunta o valor e não grava. Teste na Task 3.
-4. Áudio inaudível / transcrição vazia ou JSON inválido do Gemini → "Não consegui entender, pode repetir?" sem quebrar o webhook (responder 200). Teste na Task 7.
-5. Telefone do contato compartilhado em formato variado (`+55 (83) 9 9999-0000`, `83999990000`) → normaliza para `5583999990000`. Teste na Task 2.
+1. Pagamento parcial e pagamento maior que a dívida → FIFO risca fiados antigos, sobra vira crédito (saldo negativo) e aparece como "crédito" no caderninho. Teste na Task 3.
+2. Nome com homônimos vindo da IA ("Maria" com duas Marias) → rascunho com cliente em aberto e as opções, nunca escolhe sozinho. Teste na Task 8.
+3. Token de cobrança adivinhável ou cobrança expirada/paga sendo aberta → token com ≥ 128 bits; expirada mostra aviso sem valor. Teste na Task 5.
+4. Cota da IA esgotada / resposta inválida / áudio vazio → erro amigável e sugestão de usar o formulário, sem quebrar a tela. Teste na Task 9.
+5. Webhook do WhatsApp repetido pela Meta ou de número não vinculado → processa uma vez; número desconhecido recebe instrução de vínculo. Teste na Task 14.
 
 ---
 
 ### Task 1: Esqueleto do projeto + dinheiro
 
-**Files:**
-- Create: `package.json`, `tsconfig.json`, `.gitignore`, `.env.example`, `README.md`, `next.config.ts`
-- Create: `src/core/dinheiro.ts`
-- Test: `src/core/dinheiro.test.ts`
+**Files:** Create `package.json`, `tsconfig.json`, `.gitignore`, `.env.example`, `next.config.ts`, `src/core/dinheiro.ts`, `src/core/dinheiro.test.ts`; Modify `README.md`.
 
-**Interfaces:**
-- Produces: `formatarReais(centavos: number): string`, `paraCentavos(valor: number | string): number | null`
+**Interfaces — Produces:** `formatarReais(centavos: number): string`, `paraCentavos(valor: number | string): number | null`
 
-- [ ] **Step 1: Criar esqueleto.** `package.json` com scripts `dev`, `build`, `start` (next), `test` (comando das Global Constraints), `db:generate`/`db:migrate` (drizzle-kit); deps `next@16.4.3 react@19 react-dom@19 drizzle-orm pg`; devDeps `typescript @types/node @types/react @types/pg drizzle-kit`. `.env.example` com `DATABASE_URL`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `GEMINI_API_KEY`, `PUBLIC_BASE_URL`. `.gitignore` com `node_modules`, `.next`, `.env*.local`.
-- [ ] **Step 2: Teste falhando** `dinheiro.test.ts`:
-  - `formatarReais(3000) === "R$ 30,00"`; `formatarReais(125050) === "R$ 1.250,50"`; `formatarReais(5) === "R$ 0,05"` (comparar após trocar ` ` por espaço).
-  - `paraCentavos(30) === 3000`; `paraCentavos(12.5) === 1250`; `paraCentavos("1.250,50") === 125050`; `paraCentavos("R$ 50") === 5000`; `paraCentavos("0") === null`; `paraCentavos(-5) === null`; `paraCentavos("abc") === null`; `paraCentavos(0.1 + 0.2) === 30`.
-- [ ] **Step 3: Rodar** `npm test` → FAIL (módulo não existe).
-- [ ] **Step 4: Implementar** com `Intl.NumberFormat("pt-BR", {style:"currency", currency:"BRL"})`; string: remove `R$`/espaços, `.` de milhar, `,`→`.`; `Math.round(x*100)`.
-- [ ] **Step 5: Rodar** `npm test` → PASS. **Commit** "Cria esqueleto do projeto e utilitários de dinheiro".
+- [ ] **Step 1:** `package.json` com scripts `dev`/`build`/`start` (next), `test` (Global Constraints), `db:generate`/`db:migrate` (drizzle-kit); deps `next@16.4.3 react@19 react-dom@19 drizzle-orm pg next-auth@beta @auth/drizzle-adapter qrcode web-push`; devDeps `typescript @types/node @types/react @types/react-dom @types/pg @types/qrcode @types/web-push drizzle-kit`. `.env.example`: `DATABASE_URL`, `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `PUBLIC_BASE_URL`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`.
+- [ ] **Step 2: Teste falhando:** `formatarReais(3000) → "R$ 30,00"`, `125050 → "R$ 1.250,50"`, `5 → "R$ 0,05"` (normalizar ` `); `paraCentavos(30) → 3000`, `12.5 → 1250`, `"1.250,50" → 125050`, `"R$ 50" → 5000`, `"50,5" → 5050`, `"0" → null`, `-5 → null`, `"abc" → null`, `0.1+0.2 → 30`.
+- [ ] **Step 3–5:** FAIL → implementar (`Intl.NumberFormat` pt-BR BRL; string sem `R$`/espaços, `.` milhar, `,`→`.`; `Math.round(x*100)`) → PASS. **Commit** "Cria esqueleto do projeto e utilitários de dinheiro".
 
-### Task 2: Pix copia e cola, links de cobrança e telefones
+### Task 2: Pix copia e cola e telefones
 
-**Files:**
-- Create: `src/core/pix.ts`, `src/core/telefone.ts`, `src/core/cobranca.ts`
-- Test: `src/core/pix.test.ts`, `src/core/telefone.test.ts`, `src/core/cobranca.test.ts`
+**Files:** Create `src/core/pix.ts`, `src/core/telefone.ts` + testes.
 
-**Interfaces:**
-- Consumes: `formatarReais`
-- Produces:
-  - `crc16(payload: string): string` (CRC-16/CCITT-FALSE, poly 0x1021, init 0xFFFF, 4 hex maiúsculos)
-  - `gerarPixCopiaECola(p: { chave: string; nome: string; cidade: string; valorCentavos?: number; txid?: string }): string`
-  - `normalizarTelefone(bruto: string): string | null`
-  - `montarCobranca(p: { nomeCliente: string; nomeNegocio: string; valorCentavos: number; telefone?: string | null; pix?: string | null }): { texto: string; link: string }`
+**Interfaces — Produces:** `crc16(payload: string): string`; `gerarPixCopiaECola(p: { chave: string; nome: string; cidade: string; valorCentavos?: number; txid?: string }): string`; `normalizarTelefone(bruto: string): string | null`
 
-- [ ] **Step 1: Testes falhando.**
-  - `crc16("123456789") === "29B1"`.
-  - Pix: resultado começa com `"000201"`; contém `"0014br.gov.bcb.pix"` seguido do campo `01` com a chave e tamanho correto (`"0136" + chave` para chave de 36 chars); contém `"52040000"`, `"5303986"`, `"5802BR"`; com `valorCentavos: 1050` contém `"540510.50"`; sem valor não contém `"54"` como campo; nome `"Padaria São João da Esperança Ltda"` vira `"PADARIA SAO JOAO DA ESPER"` (sem acento, maiúsculo, máx 25); cidade máx 15; `txid` padrão `"***"` no campo 62 (`"62070503***"`); termina com `"6304" + crc16(tudo antes inclusive "6304")`.
-  - Telefone: `"+55 (83) 9 9999-0000"` → `"5583999990000"`; `"83999990000"` → `"5583999990000"`; `"(83) 3333-4444"` → `"558333334444"`; `"123"` → `null`.
-  - Cobrança: com telefone, `link` começa com `"https://wa.me/5583999990000?text="`; sem telefone começa com `"https://wa.me/?text="`; `decodeURIComponent` do texto contém o nome do cliente, `"R$ 50,00"` e o nome do negócio; com `pix` o texto diz que o código Pix vai na próxima mensagem.
-- [ ] **Step 2: Rodar** → FAIL.
-- [ ] **Step 3: Implementar.** Campos EMV `id + len(2 dígitos) + valor`; campo 26 = `00 br.gov.bcb.pix` + `01 chave`; campo 62 = `05 txid`; remover acentos com `normalize("NFD").replace(/\p{Diacritic}/gu, "")`. Telefone: só dígitos; 10–11 dígitos → prefixa `55`; 12–13 começando com `55` → mantém; resto → `null`.
-- [ ] **Step 4: Rodar** → PASS. **Commit** "Adiciona Pix copia e cola, cobrança por link e normalização de telefone".
+- [ ] **Step 1: Testes:** `crc16("123456789") → "29B1"`. Pix começa `"000201"`; contém `"0014br.gov.bcb.pix"` + `"01"+len+chave`; `"52040000"`, `"5303986"`, `"5802BR"`; `valorCentavos:1050` → contém `"540510.50"`; sem valor não tem campo 54; nome `"Padaria São João da Esperança Ltda"` → `"PADARIA SAO JOAO DA ESPER"` (máx 25); cidade máx 15; txid padrão `"62070503***"`; termina com `"6304"+crc16(prefixo até "6304")`. Telefone: `"+55 (83) 9 9999-0000" → "5583999990000"`, `"83999990000" → "5583999990000"`, `"(83) 3333-4444" → "558333334444"`, `"123" → null`.
+- [ ] **Step 2–4:** FAIL → implementar (EMV `id+len2+valor`; CRC-16/CCITT-FALSE; sem acento via `normalize("NFD")`) → PASS. **Commit** "Adiciona Pix copia e cola e normalização de telefone".
 
-### Task 3: Intenção — tipos e validação
+### Task 3: Tipos, clientes e saldos (FIFO)
 
-**Files:**
-- Create: `src/core/intencao.ts`
-- Test: `src/core/intencao.test.ts`
+**Files:** Create `src/core/tipos.ts`, `src/core/clientes.ts`, `src/core/saldos.ts` + testes.
 
-**Interfaces:**
-- Consumes: `paraCentavos`
-- Produces:
+**Interfaces — Produces (`tipos.ts`):**
 ```ts
-export type Intencao =
-  | { tipo: "venda" | "despesa"; valorCentavos: number; descricao?: string }
-  | { tipo: "fiado"; cliente: string; valorCentavos: number; descricao?: string }
-  | { tipo: "pagamento_fiado"; cliente: string; valorCentavos: number }
-  | { tipo: "cobrar"; cliente: string }
-  | { tipo: "resumo"; periodo: "hoje" | "semana" | "mes" }
-  | { tipo: "fiados" }
-  | { tipo: "configurar_pix"; chave: string }
-  | { tipo: "ajuda" }
-  | { tipo: "faltando"; campo: "valor" | "cliente"; parcial: Record<string, unknown> }
-  | { tipo: "nao_entendi" };
-export function validarIntencao(bruto: unknown): Intencao;
+export type TipoLancamento = "venda" | "despesa" | "fiado" | "pagamento";
+export type Forma = "dinheiro" | "pix" | "cartao";
+export type Cliente = { id: string; nome: string; telefone: string | null; limiteCentavos: number | null };
+export type Lancamento = { id: string; tipo: TipoLancamento; valorCentavos: number; clienteId: string | null; forma: Forma | null; descricao: string | null; data: string; criadoEm: Date };
+export type LinhaCaderno = { lancamento: Lancamento; quitado: boolean; quitadoEm: string | null };
 ```
+**Produces:** `chaveNome(nome: string): string`; `buscarClientes(nome: string, clientes: Cliente[]): Cliente[]` (igualdade exata da chave vence; senão chave do cliente começa com `chave + " "`); `saldoCliente(clienteId: string, lancs: Lancamento[]): number`; `caderno(clienteId: string, lancs: Lancamento[]): { linhas: LinhaCaderno[]; saldoCentavos: number }`.
 
-- [ ] **Step 1: Testes falhando.** `validarIntencao({tipo:"venda", valor:30, descricao:"bolo"})` → `{tipo:"venda", valorCentavos:3000, descricao:"bolo"}`; `{tipo:"fiado", cliente:"  Maria ", valor:"50"}` → cliente `"Maria"`, `5000`; `{tipo:"fiado", cliente:"Maria"}` → `{tipo:"faltando", campo:"valor", ...}`; `{tipo:"fiado", cliente:"Maria", valor:0}` → `faltando valor`; `{tipo:"fiado", valor:50}` → `faltando cliente`; `{tipo:"resumo"}` → periodo `"hoje"`; `{tipo:"resumo", periodo:"ano"}` → `"hoje"`; `null`, `"texto"`, `{tipo:"xyz"}` → `{tipo:"nao_entendi"}`; `{tipo:"configurar_pix", chave:""}` → `nao_entendi`.
-- [ ] **Step 2: Rodar** → FAIL. **Step 3: Implementar** (a IA devolve `valor` em reais; validação converte com `paraCentavos`). **Step 4: Rodar** → PASS. **Commit** "Define e valida intenções extraídas pela IA".
+- [ ] **Step 1: Testes:** `chaveNome("  Zé  da Silva ") → "ze da silva"`. Clientes `Maria do Bar`, `Maria Silva`, `João`: `buscarClientes("maria")` → 2; `"Maria Silva"` → só ela; `"joao"` → João; `"Pedro"` → []. Saldo: fiado 5000 + fiado 2000 − pagamento 3000 → 4000; pagamento 6000 sobre 5000 → −1000. `caderno`: fiados 2500 (01/11) e 4500 (21/11), pagamento 2500 (09/11) → 1º fiado `quitado: true, quitadoEm: "2026-11-09"`, 2º `false`; pagamento parcial de 1000 não quita nenhum; linhas em ordem de data (pagamentos também aparecem como linhas, `quitado: false`).
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Resolve clientes por nome e calcula saldo e caderninho com FIFO".
 
-### Task 4: Clientes, saldos e períodos
+### Task 4: Promessas e "Cobrar hoje"
 
-**Files:**
-- Create: `src/core/tipos.ts`, `src/core/clientes.ts`, `src/core/saldos.ts`
-- Test: `src/core/clientes.test.ts`, `src/core/saldos.test.ts`
+**Files:** Create `src/core/datas.ts`, `src/core/promessas.ts`, `src/core/cobrar-hoje.ts` + testes.
 
-**Interfaces:**
-- Produces (`tipos.ts`):
+**Interfaces — Produces:**
 ```ts
-export type Cliente = { id: string; nome: string; telefone: string | null };
-export type TipoLancamento = "venda" | "despesa" | "fiado" | "pagamento_fiado";
-export type Lancamento = { tipo: TipoLancamento; valorCentavos: number; clienteId: string | null; descricao: string | null; criadoEm: Date };
-export type Pendencia = { tipo: "escolher_cliente"; intencao: Intencao; opcoes: { id: string; nome: string }[] };
-export type Comerciante = { id: string; telefone: string; nome: string | null; chavePix: string | null; cidade: string | null; pendencia: Pendencia | null; ultimoAvisoDas: string | null };
+export function hojeSP(agora: Date): string;               // "AAAA-MM-DD"
+export function diasEntre(de: string, ate: string): number;
+export type Promessa = { id: string; clienteId: string; dataPrometida: string; status: "aberta" | "cumprida" | "quebrada" };
+export function atualizarPromessas(ps: Promessa[], saldos: Map<string, number>, hoje: string): Promessa[];
+export type MotivoCobranca = "prometeu_hoje" | "promessa_vencida" | "parado" | "acima_limite";
+export function cobrarHoje(p: { clientes: Cliente[]; lancs: Lancamento[]; promessas: Promessa[]; hoje: string; diasParado?: number }): { cliente: Cliente; saldoCentavos: number; motivos: MotivoCobranca[] }[];
 ```
-- Produces: `chaveNome(nome: string): string`; `resolverCliente(nome: string, clientes: Cliente[]): { tipo: "unico"; cliente: Cliente } | { tipo: "ambiguo"; opcoes: Cliente[] } | { tipo: "novo" }`; `saldoCliente(clienteId: string, lancs: Lancamento[]): number`; `devedores(clientes: Cliente[], lancs: Lancamento[]): { cliente: Cliente; saldoCentavos: number }[]`; `inicioPeriodo(periodo: "hoje"|"semana"|"mes", agora: Date): Date`; `resumoPeriodo(lancs: Lancamento[], desde: Date): { vendas: number; despesas: number; saldo: number }`.
+- [ ] **Step 1: Testes:** `hojeSP(new Date("2026-11-27T02:00:00Z")) → "2026-11-26"`; `diasEntre("2026-11-01","2026-11-16") → 15`. Promessa aberta com saldo 0 → `cumprida`; data < hoje com saldo > 0 → `quebrada`; data ≥ hoje com saldo > 0 → continua `aberta`. `cobrarHoje`: promessa aberta para hoje → `prometeu_hoje`; promessa quebrada ainda com saldo → `promessa_vencida`; fiado não quitado mais antigo com ≥ 15 dias (padrão) e sem pagamento nos últimos 15 dias → `parado`; saldo > limite → `acima_limite`; saldo ≤ 0 nunca aparece; ordenação: `prometeu_hoje` primeiro, depois maior saldo.
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Adiciona promessas de pagamento e lista Cobrar hoje".
 
-- [ ] **Step 1: Testes falhando.**
-  - `chaveNome("  Zé  da Silva ") === "ze da silva"`.
-  - Com clientes `Maria do Bar`, `Maria Silva`, `João`: `resolverCliente("maria")` → ambíguo com 2; `resolverCliente("Maria Silva")` → único (igualdade exata vence prefixo); `resolverCliente("joao")` → único; `resolverCliente("Pedro")` → novo. Casamento = chave igual ou chave do cliente começa com `chave + " "`.
-  - Saldo: fiado 5000 + fiado 2000 + pagamento 3000 → `4000`; pagamento maior que dívida → negativo (`-1000`).
-  - `devedores` exclui saldo ≤ 0 e ordena do maior para o menor.
-  - `inicioPeriodo("hoje", new Date("2026-11-27T02:00:00Z"))` = `2026-11-26T03:00:00Z` (meia-noite de São Paulo); `"semana"` = segunda-feira 00:00 SP; `"mes"` = dia 1 00:00 SP (`2026-11-01T03:00:00Z`).
-  - `resumoPeriodo` soma só `venda`/`despesa` a partir de `desde`; fiado não entra em vendas.
-- [ ] **Step 2–4:** Rodar → FAIL; implementar (fuso via `Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo"})`, SP é UTC−3 fixo desde 2019); rodar → PASS. **Commit** "Resolve clientes por nome e calcula saldos e resumos".
+### Task 5: Cobrança — mensagem, link e token
 
-### Task 5: DAS — calendário e lembrete de carona
+**Files:** Create `src/core/cobranca.ts` + teste.
 
-**Files:**
-- Create: `src/core/das.ts`
-- Test: `src/core/das.test.ts`
-
-**Interfaces:**
-- Produces: `gerarIcsDas(ano: number): string`; `lembreteDas(agora: Date, ultimoAvisoDas: string | null, linkIcs: string): { texto: string; mes: string } | null`
-
-- [ ] **Step 1: Testes falhando.** ICS começa com `BEGIN:VCALENDAR`, tem `VERSION:2.0`, `PRODID`, 12 `BEGIN:VEVENT` com `DTSTART;VALUE=DATE:<ano><mm>20`, `SUMMARY:Pagar DAS do MEI`, um `VALARM` com `TRIGGER:-P2D`, linhas terminadas em `\r\n`, `UID` único por evento. Lembrete: dia 15 a 20 (horário SP) com `ultimoAvisoDas` de outro mês → retorna `{ texto (contém "dia 20" e o link), mes: "2026-11" }`; mesmo mês já avisado → `null`; dia 14 ou 21 → `null`.
-- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Gera calendário do DAS e lembrete de carona".
-
-### Task 6: Cérebro do Copiloto (orquestração com repositório)
-
-**Files:**
-- Create: `src/core/repositorio.ts` (interface), `src/core/copiloto.ts`, `src/core/textos.ts`
-- Create (teste): `src/core/repositorio-memoria.ts` (implementação em memória, usada só por testes)
-- Test: `src/core/copiloto.test.ts`
-
-**Interfaces:**
-- Consumes: tudo das Tasks 1–5.
-- Produces:
+**Interfaces — Consumes:** `formatarReais`. **Produces:**
 ```ts
-export interface Repositorio {
-  marcarMensagem(waMessageId: string): Promise<boolean>; // true = nova; false = já processada
-  obterOuCriarComerciante(telefone: string): Promise<{ comerciante: Comerciante; novo: boolean }>;
-  atualizarComerciante(id: string, patch: Partial<Pick<Comerciante, "nome" | "chavePix" | "cidade" | "pendencia" | "ultimoAvisoDas">>): Promise<void>;
-  listarClientes(comercianteId: string): Promise<Cliente[]>;
-  criarCliente(comercianteId: string, nome: string, telefone: string | null): Promise<Cliente>;
-  atualizarTelefoneCliente(clienteId: string, telefone: string): Promise<void>;
-  registrarLancamento(comercianteId: string, l: Omit<Lancamento, "criadoEm">): Promise<void>;
-  listarLancamentos(comercianteId: string): Promise<Lancamento[]>;
-}
-export type Entrada =
-  | { tipo: "intencao"; intencao: Intencao; textoOriginal: string }
-  | { tipo: "contato"; nome: string; telefone: string };
-export type Contexto = { waMessageId: string; telefone: string; agora: Date; baseUrl: string };
-export function processar(entrada: Entrada, ctx: Contexto, repo: Repositorio): Promise<string[]>; // mensagens a enviar, em ordem; [] se duplicada
+export type Tom = "gentil" | "firme";
+export function mensagemCobranca(p: { primeiroNome: string; negocio: string; valorCentavos: number; tom: Tom; linkPagina: string }): string;
+export function linkWhatsApp(texto: string, telefone?: string | null): string;
+export function gerarToken(): string;                       // base64url de 16+ bytes de node:crypto
+export function cobrancaAtiva(c: { criadaEm: Date; confirmadaEm: Date | null }, agora: Date): boolean; // false se confirmada ou > 30 dias
+export function primeiroNome(nome: string): string;
 ```
-- Pendência: se o comerciante tem `pendencia` e o texto original é um número válido das opções ou casa com o nome de uma opção, conclui a intenção guardada com aquele cliente e limpa a pendência; senão limpa a pendência e processa a entrada nova normalmente.
+- [ ] **Step 1: Testes:** mensagem gentil contém o primeiro nome, `"R$ 50,00"`, o negócio e o link, e não contém "atrasad"; firme contém "em aberto" e o link. `linkWhatsApp(t, "5583999990000")` começa com `"https://wa.me/5583999990000?text="` e `decodeURIComponent` devolve `t`; sem telefone começa com `"https://wa.me/?text="`. `gerarToken()` tem ≥ 22 chars `[A-Za-z0-9_-]` e 1000 chamadas não repetem. `cobrancaAtiva`: 29 dias → true; 31 dias → false; confirmada → false. `primeiroNome("  maria souza ") → "Maria"`.
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Gera mensagens e links de cobrança".
 
-- [ ] **Step 1: Testes falhando** (repositório em memória, `agora` fixo `2026-11-10T15:00:00Z`):
-  - primeira mensagem de número novo → 1ª resposta contém "Copiloto" e aviso do piloto; depois processa a intenção normalmente.
-  - mesmo `waMessageId` duas vezes → segunda chamada retorna `[]` e não duplica lançamento.
-  - venda 3000 → grava e resposta contém `"R$ 30,00"`.
-  - fiado "Maria" 5000 sem clientes → cria cliente e resposta contém `"R$ 50,00"` (saldo).
-  - com "Maria do Bar" e "Maria Silva": fiado "maria" → resposta lista `1)` e `2)`, nada gravado; próxima entrada com `textoOriginal: "2"` → grava para "Maria Silva".
-  - `faltando valor` → pergunta o valor, nada gravado.
-  - pagamento 6000 com saldo 5000 → grava e resposta menciona crédito de `"R$ 10,00"`.
-  - cobrar com saldo 4000, chave Pix configurada e telefone do cliente → 2 mensagens: a 1ª contém `https://wa.me/55`, a 2ª começa com `000201`; sem chave → 1 mensagem; saldo 0 → "em dia".
-  - contato `{nome:"Maria Silva", telefone:"+55 83 99999-0000"}` → cliente recebe `5583999990000`.
-  - `fiados` → lista ordenada e total; `resumo hoje` → vendas, despesas, saldo.
-  - com `agora` = `2026-11-16T15:00:00Z`, a última mensagem retornada contém "DAS"; uma segunda entrada no mesmo mês não contém.
-- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Implementa o cérebro do Copiloto com pendências e idempotência".
+### Task 6: Estatísticas
 
-### Task 7: Adaptadores WhatsApp e Gemini
+**Files:** Create `src/core/estatisticas.ts` + teste.
 
-**Files:**
-- Create: `src/adapters/whatsapp.ts`, `src/adapters/gemini.ts`
-- Test: `src/adapters/whatsapp.test.ts`, `src/adapters/gemini.test.ts`
-
-**Interfaces:**
-- Consumes: `validarIntencao`, `normalizarTelefone`, `Intencao`.
-- Produces:
+**Interfaces — Produces:**
 ```ts
+export type Periodo = "hoje" | "semana" | "mes";
+export function inicioPeriodo(periodo: Periodo, hoje: string): string;   // semana começa segunda
+export function caixa(lancs: Lancamento[], desde: string): { vendas: number; despesas: number; recebidoFiado: number; saldo: number };
+export function aReceber(clientes: Cliente[], lancs: Lancamento[], hoje: string, diasAtraso?: number): { totalCentavos: number; atrasadoCentavos: number };
+export function recuperadoNoPeriodo(lancs: Lancamento[], desde: string): number;
+export function tempoMedioAtePagar(lancs: Lancamento[]): number | null;  // dias, média dos fiados quitados (FIFO)
+export function promessasResumo(ps: Promessa[]): { cumpridas: number; quebradas: number; abertas: number };
+export type EventosCobranca = { enviadaEm: Date | null; abertaEm: Date | null; pixCopiadoEm: Date | null; jaPagueiEm: Date | null; confirmadaEm: Date | null };
+export function funilCobrancas(cs: EventosCobranca[]): { enviadas: number; abertas: number; pixCopiado: number; pagas: number };
+```
+- [ ] **Step 1: Testes:** `inicioPeriodo("semana","2026-11-27")` (sexta) → `"2026-11-23"`; `"mes"` → `"2026-11-01"`. `caixa`: vendas/despesas só dos tipos venda/despesa; pagamentos em `recebidoFiado`; `saldo = vendas + recebidoFiado − despesas`. `aReceber` soma saldos > 0; atrasado = valor ainda aberto dos fiados não quitados com ≥ 15 dias. Fiado 01/11 quitado 09/11 e fiado 10/11 quitado 20/11 → tempo médio 9 (8 e 10). Funil conta cada etapa (pagas = confirmadas).
+- [ ] **Step 2–4:** FAIL → implementar (reusar `caderno` da Task 3) → PASS. **Commit** "Calcula estatísticas de caixa, fiado e cobranças".
+
+### Task 7: DAS
+
+**Files:** Create `src/core/das.ts` + teste.
+
+**Interfaces — Produces:** `gerarIcsDas(ano: number): string`; `avisoDas(hoje: string): { venceEm: string; dias: number } | null`
+
+- [ ] **Step 1: Testes:** ICS com `BEGIN:VCALENDAR`, `VERSION:2.0`, `PRODID`, 12 `VEVENT` com `DTSTART;VALUE=DATE:<ano><mm>20`, `SUMMARY:Pagar DAS do MEI`, `VALARM` `TRIGGER:-P2D`, `UID` únicos, linhas com `\r\n`. `avisoDas("2026-11-15") → { venceEm: "2026-11-20", dias: 5 }`; `"2026-11-20" → dias 0`; `"2026-11-14"` e `"2026-11-21"` → `null`.
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Gera calendário e aviso do DAS".
+
+### Task 8: Anotação — rascunho da IA e validação do formulário
+
+**Files:** Create `src/core/anotacao.ts` + teste.
+
+**Interfaces — Consumes:** `paraCentavos`, `buscarClientes`, `normalizarTelefone`, `hojeSP`. **Produces:**
+```ts
+export type Anotacao = { tipo: TipoLancamento; valorCentavos: number; clienteId: string | null; clienteNovo: { nome: string; telefone: string | null } | null; forma: Forma | null; descricao: string | null; data: string; prometeuPara: string | null };
+export type Rascunho = { tipo: TipoLancamento | null; valorCentavos: number | null; clienteNome: string | null; opcoesCliente: Cliente[]; clienteId: string | null; forma: Forma | null; descricao: string | null; prometeuPara: string | null; avisos: string[] };
+export function rascunhoDaIA(bruto: unknown, clientes: Cliente[], hoje: string): Rascunho;
+export function validarAnotacao(form: Record<string, string | null | undefined>, clientes: Cliente[], hoje: string): { ok: true; anotacao: Anotacao } | { ok: false; erros: Record<string, string> };
+export function avisoLimite(a: Anotacao, clientes: Cliente[], saldoAtual: number): string | null;
+export function resumoRascunho(r: Rascunho): string;   // texto curto para o WhatsApp (Task 14)
+```
+- [ ] **Step 1: Testes:** `rascunhoDaIA({tipo:"fiado", cliente:"maria", valor:50, quando:"sexta"}, [MariaBar, MariaSilva], "2026-11-27")` → `clienteId: null`, `opcoesCliente.length === 2`, `valorCentavos: 5000`, `prometeuPara: "2026-12-04"`; `cliente:"joao"` com João → `clienteId` dele; tipo desconhecido → `tipo: null`; `null`/string → rascunho vazio com aviso. `quando` aceita `"AAAA-MM-DD"`, `"hoje"`, `"amanha"`, dia da semana (próxima ocorrência, nunca hoje) e `"dia 10"` (próximo dia 10). `validarAnotacao`: fiado sem cliente → erro `cliente`; valor `"0"` → erro `valor`; fiado com nome novo e telefone `"(83) 99999-0000"` → `clienteNovo` com `"5583999990000"`; venda sem cliente → ok; data padrão = hoje. `avisoLimite`: limite 10000, saldo 8000, fiado 3000 → texto com `"R$ 100,00"`. `resumoRascunho` com cliente ambíguo lista os nomes e pede para escolher no app.
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Valida anotações e monta rascunho a partir da IA".
+
+### Task 9: Adaptador de IA (Groq, reserva Gemini)
+
+**Files:** Create `src/adapters/ia.ts` + teste `src/adapters/ia.test.ts`.
+
+**Interfaces — Produces:**
+```ts
+export function transcrever(audio: Blob, cfg: { groqKey: string }, f?: typeof fetch): Promise<{ ok: true; texto: string } | { ok: false; motivo: "cota" | "vazio" | "rede" }>;
+export function interpretar(texto: string, hoje: string, cfg: { groqKey: string; geminiKey?: string }, f?: typeof fetch): Promise<{ ok: true; bruto: unknown } | { ok: false; motivo: "cota" | "invalido" | "vazio" | "rede" }>;
+```
+- Transcrição: `POST https://api.groq.com/openai/v1/audio/transcriptions` (multipart: `file`, `model=whisper-large-v3-turbo`, `language=pt`). Interpretação: `POST https://api.groq.com/openai/v1/chat/completions` com `response_format: {type:"json_object"}`, `temperature: 0`; prompt pede `{tipo, cliente, valor (reais), descricao, forma, quando}` e diz para nunca inventar valor. HTTP 429 → tenta Gemini Flash-Lite se `geminiKey`; senão `motivo: "cota"`.
+- [ ] **Step 1: Testes** com `fetch` falso: URL, header `Authorization: Bearer`, corpo; texto vazio → `vazio` sem chamar a rede; transcrição vazia → `vazio`; JSON inválido no conteúdo → `invalido`; 429 sem Gemini → `cota`; exceção de rede → `rede`.
+- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Adiciona transcrição e interpretação com Groq".
+
+### Task 10: Banco, repositório e login
+
+**Files:** Create `drizzle.config.ts`, `src/db/schema.ts`, `src/db/index.ts`, `src/adapters/repositorio.ts`, `src/auth.ts`, `src/app/api/auth/[...nextauth]/route.ts`, `src/middleware.ts`, `src/app/bem-vindo/page.tsx`.
+
+**Interfaces — Produces:** tabelas do spec; `obterComerciante(usuarioId)`, `listarClientes`, `criarCliente`, `atualizarCliente`, `apagarCliente`, `listarLancamentos(comercianteId)`, `salvarAnotacao(comercianteId, a: Anotacao, origem)` (transação: cliente novo + lançamento + promessa), `listarPromessas`, `salvarPromessas`, `criarCobranca`, `obterCobrancaPorToken`, `registrarEventoCobranca(token, evento)`, `listarCobrancas`.
+
+- [ ] **Step 1:** Schema com `uuid().defaultRandom()`, `check` de valor > 0, únicos (`comerciantes.usuario_id`, `comerciantes.whatsapp`, `cobrancas.token`, `mensagens_whatsapp.wa_message_id`), índice `lancamentos(comerciante_id, data)`; apagar cliente em cascata.
+- [ ] **Step 2:** Auth.js com Google e adaptador Drizzle; middleware protege tudo exceto `/`, `/c/*`, `/api/whatsapp`, `/api/auth/*`, `/das.ics`, estáticos. Primeiro login sem comerciante → `/bem-vindo` (nome do negócio, cidade, chave Pix opcional, aceite do termo do piloto).
+- [ ] **Step 3: Verificação (PC do Allan, após `npm install`):** `npm test` PASS, `npx tsc --noEmit` sem erros, `npm run db:generate && npm run db:migrate` cria as tabelas. **Commit** "Conecta banco Neon e login com Google".
+
+### Task 11: Telas do MEI
+
+**Files:** Create `src/app/(app)/layout.tsx` (barra inferior: Início, Anotar, Clientes, Números), `src/app/(app)/inicio/page.tsx`, `src/app/(app)/anotar/page.tsx` + `confere.tsx` + `gravador.tsx`, `src/app/(app)/clientes/page.tsx`, `src/app/(app)/clientes/[id]/page.tsx`, `src/app/(app)/numeros/page.tsx`, `src/app/(app)/ajustes/page.tsx`, `src/app/api/interpretar/route.ts`, `src/app/acoes.ts`, `src/app/globals.css`, `src/app/page.tsx` (apresentação + entrar).
+
+- [ ] **Step 1: Início:** aviso do DAS (quando `avisoDas`), card "Cobrar hoje" (`cobrarHoje`, motivos em texto), caixa de hoje, atalho "Anotar".
+- [ ] **Step 2: Anotar:** abas Falar/Escrever/Preencher. Falar: `MediaRecorder` → `/api/interpretar` (multipart) → `transcrever` + `interpretar` → `rascunhoDaIA`. Escrever: textarea → mesma rota. Ambos abrem o "Confere?" (formulário preenchido, opções de cliente quando ambíguo, avisos e `avisoLimite`). Preencher: o mesmo formulário vazio, autocomplete de clientes, "Escolher da agenda" só se `navigator.contacts` existir. Salvar → `validarAnotacao` no servidor → `salvarAnotacao`. Erro da IA → "Não consegui entender agora. Quer preencher?" com o texto em descrição. `?rascunho=<id>` abre um rascunho salvo (Task 14).
+- [ ] **Step 3: Clientes:** lista com saldo (devedores primeiro, busca). Cliente: caderninho (`caderno`, quitados riscados, crédito quando saldo < 0), promessa aberta, histórico de cobranças, botões "Cobrar", "Registrar pagamento", "Nova promessa", editar (telefone, limite), apagar (confirmação).
+- [ ] **Step 4: Cobrar (folha no cliente):** tom, pré-visualização, "Enviar pelo WhatsApp" (cria cobrança, marca `enviada_em`, abre `linkWhatsApp`), "Compartilhar" (Web Share API quando existir).
+- [ ] **Step 5: Números:** seletor hoje/semana/mês; cards de `caixa`, `aReceber`, `recuperadoNoPeriodo`, `tempoMedioAtePagar`, `promessasResumo`, `funilCobrancas`; barras de vendas por dia em SVG próprio.
+- [ ] **Step 6: Ajustes:** nome, cidade, chave Pix, baixar `.ics` do DAS, ativar notificações, ligar WhatsApp (Task 14), sair.
+- [ ] **Step 7: Verificação no PC:** `npm run dev`; login → bem-vindo → fiado pelo formulário → aparece no cliente → pagamento parcial → promessa aparece em "Cobrar hoje". **Commit** "Cria telas de início, anotação, clientes, números e ajustes".
+
+### Task 12: Página de cobrança, avisos e recibo
+
+**Files:** Create `src/app/c/[token]/page.tsx` + `acoes-cliente.tsx`, `src/app/api/cobranca/[token]/evento/route.ts`, `src/adapters/push.ts`, `src/app/api/push/route.ts`, `public/sw.js`, `src/app/(app)/clientes/[id]/recibo.tsx`, `src/app/das.ics/route.ts`.
+
+- [ ] **Step 1: `/c/<token>`:** inativa → "Esta cobrança não está mais ativa"; ativa → negócio, `primeiroNome`, saldo atual do cliente, QR (`qrcode` → data URL) e copia e cola com valor; registra `aberta_em` na primeira visita; copiar → `pix_copiado`; "Já paguei" → `ja_paguei` + push ao MEI. `robots: noindex`.
+- [ ] **Step 2: Push:** `web-push` com VAPID; inscrição em `push_inscricoes`; 404/410 apaga a inscrição.
+- [ ] **Step 3: Confirmar pagamento:** banner no cliente "Maria disse que pagou R$ 82" → "Confirmar" cria `pagamento` (pix), marca `confirmada_em`, atualiza promessas.
+- [ ] **Step 4: Recibo:** canvas 1080×1350 com negócio, cliente, valor pago, data, saldo restante; compartilhar (Web Share com arquivo) ou baixar.
+- [ ] **Step 5: `das.ics`:** `text/calendar; charset=utf-8`, `attachment; filename="das-mei-<ano>.ics"`.
+- [ ] **Step 6:** verificar no PC com dois navegadores (MEI e cliente). **Commit** "Adiciona página de cobrança, avisos e recibo".
+
+### Task 13: PWA e deploy
+
+**Files:** Create `src/app/manifest.ts`, ícones em `public/icons/`, registro do `sw.js`; Modify `README.md`.
+
+- [ ] **Step 1:** manifest (`name: "Copiloto do MEI"`, `display: "standalone"`, `start_url: "/inicio"`, ícones 192/512 e maskable).
+- [ ] **Step 2:** README: Google OAuth (redirect `/api/auth/callback/google`), chave Groq, Neon, `npx web-push generate-vapid-keys`, variáveis na Vercel, `db:migrate`.
+- [ ] **Step 3:** Deploy na Vercel; roteiro no celular: instalar, anotar por voz/texto/formulário, cobrar, abrir a página como cliente em outro aparelho, "Já paguei", confirmar, recibo, números. **Commit** "Torna o app instalável e documenta o deploy".
+
+### Task 14: WhatsApp como canal de anotação
+
+**Files:** Create `src/adapters/whatsapp.ts` + `whatsapp.test.ts`, `src/app/api/whatsapp/route.ts`; Modify `ajustes/page.tsx`.
+
+**Interfaces — Produces:**
+```ts
+export type WaCfg = { token: string; phoneNumberId: string };
 export type MensagemRecebida =
   | { tipo: "texto"; id: string; de: string; texto: string }
-  | { tipo: "audio"; id: string; de: string; mediaId: string; mimeType: string }
-  | { tipo: "contato"; id: string; de: string; nome: string; telefone: string }
+  | { tipo: "audio"; id: string; de: string; mediaId: string }
+  | { tipo: "botao"; id: string; de: string; botaoId: string }
   | { tipo: "outro"; id: string; de: string };
 export function extrairMensagens(payload: unknown): MensagemRecebida[];
-export function assinaturaValida(corpo: string, cabecalho: string | null, appSecret: string): boolean; // HMAC-SHA256, "sha256=<hex>", timingSafeEqual
-export function enviarTexto(para: string, texto: string, cfg: { token: string; phoneNumberId: string }, f?: typeof fetch): Promise<void>;
-export function baixarMidia(mediaId: string, token: string, f?: typeof fetch): Promise<{ base64: string; mimeType: string }>;
-export function interpretar(entrada: { texto: string } | { audioBase64: string; mimeType: string }, apiKey: string, f?: typeof fetch): Promise<{ intencao: Intencao; texto: string }>;
+export function assinaturaValida(corpo: string, cabecalho: string | null, appSecret: string): boolean;
+export function enviarTexto(para: string, texto: string, cfg: WaCfg, f?: typeof fetch): Promise<void>;
+export function enviarBotoes(para: string, texto: string, botoes: { id: string; titulo: string }[], cfg: WaCfg, f?: typeof fetch): Promise<void>; // interactive "button", máx 3, título ≤ 20
+export function baixarMidia(mediaId: string, token: string, f?: typeof fetch): Promise<Blob>;
 ```
-- Gemini: `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent` com header `x-goog-api-key`, `generationConfig.responseMimeType: "application/json"` e `responseSchema` com `{ transcricao, tipo, cliente, valor, descricao, periodo, chave }`; prompt diz que `valor` é em reais e nunca deve ser inventado. Resultado passa por `validarIntencao`; `texto` = transcrição (áudio) ou o próprio texto.
-- Graph API: `https://graph.facebook.com/v23.0/{phone-number-id}/messages` (`messaging_product: "whatsapp"`, `type: "text"`, `text.preview_url: true`); mídia em dois passos (GET `/{media-id}` → `url`, GET `url` com Bearer).
-
-- [ ] **Step 1: Testes falhando.** Payloads de exemplo da Meta (texto, áudio, contacts com `phones[0].phone`, status sem `messages` → `[]`, payload malformado → `[]`). Assinatura correta → true; alterada/ausente → false. `enviarTexto`/`baixarMidia`/`interpretar` com `fetch` falso verificando URL, headers e corpo. `interpretar` com resposta do Gemini que não é JSON, com `candidates` vazio ou com HTTP 500 → `{ intencao: { tipo: "nao_entendi" }, texto: "" }` (sem lançar).
-- [ ] **Step 2–4:** FAIL → implementar → PASS. **Commit** "Adiciona adaptadores do WhatsApp Cloud API e do Gemini".
-
-### Task 8: Banco (Drizzle/Neon) e rotas Next.js
-
-**Files:**
-- Create: `src/db/schema.ts`, `src/db/cliente.ts`, `src/adapters/repositorio-postgres.ts`, `drizzle.config.ts`
-- Create: `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/api/whatsapp/route.ts`, `src/app/api/das.ics/route.ts`
-
-**Interfaces:**
-- Consumes: `Repositorio`, `processar`, `extrairMensagens`, `assinaturaValida`, `enviarTexto`, `baixarMidia`, `interpretar`, `gerarIcsDas`.
-- Produces: `class RepositorioPostgres implements Repositorio` (construtor recebe o `db` do Drizzle); `GET/POST` em `/api/whatsapp`; `GET /api/das.ics?ano=2026`.
-
-- [ ] **Step 1: Schema** conforme o modelo de dados do spec (`uuid` com `defaultRandom()`, `valor_centavos integer` com check `> 0`, índice único em `comerciantes.telefone` e `mensagens.wa_message_id`, índice em `lancamentos(comerciante_id, criado_em)`). `marcarMensagem` = `insert ... on conflict do nothing returning`.
-- [ ] **Step 2: Webhook.** `GET`: se `hub.mode === "subscribe"` e `hub.verify_token === WHATSAPP_VERIFY_TOKEN` → 200 com `hub.challenge`, senão 403. `POST`: lê corpo cru, valida assinatura (401 se inválida), para cada mensagem: texto/áudio → `interpretar` → `processar`; contato → `processar`; outro → resposta "Por enquanto entendo texto e áudio". Envia as respostas com `enviarTexto`. Erros por mensagem são logados e não derrubam o lote; sempre responde 200 para a Meta. `export const runtime = "nodejs"`, `maxDuration = 30`.
-- [ ] **Step 3: `das.ics`** com `Content-Type: text/calendar; charset=utf-8` e `Content-Disposition: attachment; filename="das-mei-<ano>.ics"`; ano inválido → ano atual.
-- [ ] **Step 4: Página** `/`: uma tela explicando o Copiloto, exemplos de frases e link para o `.ics` (sem bibliotecas de UI).
-- [ ] **Step 5: Verificação (no PC do Allan, após `npm install`):** `npm test` PASS; `npx tsc --noEmit` sem erros; `npm run build` OK; `npm run db:generate && npm run db:migrate` cria as tabelas no Neon. **Commit** "Conecta banco Neon e rotas do webhook, DAS e página".
-
-### Task 9: Deploy e teste ponta a ponta (com o Allan)
-
-- [ ] **Step 1:** README com o passo a passo: app na Meta (WhatsApp > número de teste, adicionar o próprio celular como destinatário), token, app secret, verify token, webhook `https://<app>.vercel.app/api/whatsapp` com o campo `messages`; chave no Google AI Studio; variáveis na Vercel.
-- [ ] **Step 2:** Roteiro de teste manual: "vendi 30 de bolo" (texto) → confirmação; áudio "a Maria levou 50 fiado" → saldo; "quem me deve?"; "minha chave pix é <chave>"; "cobra a Maria" → link + Pix (colar o código num app de banco para conferir o valor); compartilhar contato; reenviar a mesma mensagem não duplica.
-- [ ] **Step 3: Commit** "Documenta configuração e roteiro de teste".
+- Graph API `https://graph.facebook.com/v25.0/{phone-number-id}/messages`; mídia em dois passos (`GET /{media-id}` → `url`, `GET url` com Bearer).
+- [ ] **Step 1: Testes:** payloads de texto, áudio, `interactive.button_reply`, status sem `messages` (→ `[]`), malformado (→ `[]`); assinatura HMAC-SHA256 `sha256=<hex>` válida/alterada/ausente; `enviarBotoes` monta o JSON interativo e corta títulos em 20 chars.
+- [ ] **Step 2: Vínculo:** em Ajustes, "Ligar meu WhatsApp" gera código de 6 dígitos (10 min) e link `wa.me/<numero-do-copiloto>?text=VINCULAR <código>`; o webhook, ao receber `VINCULAR <código>` válido, grava `comerciantes.whatsapp`.
+- [ ] **Step 3: Webhook:** `GET` verifica `hub.verify_token`; `POST` valida assinatura (401), ignora `wa_message_id` repetido, número não vinculado → instrução de vínculo; texto/áudio → `transcrever`/`interpretar` → `rascunhoDaIA` → salva em `rascunhos` → `enviarBotoes(resumoRascunho, [Salvar, Editar no app])`; Salvar com rascunho completo → `validarAnotacao` + `salvarAnotacao` + confirmação com saldo; incompleto ou "Editar no app" → link `PUBLIC_BASE_URL/anotar?rascunho=<id>`. Sempre 200 à Meta; `runtime = "nodejs"`, `maxDuration = 30`.
+- [ ] **Step 4:** Webhook na Meta (`/api/whatsapp`, campo `messages`), teste com o número de teste. **Commit** "Liga o WhatsApp como canal de anotação".
