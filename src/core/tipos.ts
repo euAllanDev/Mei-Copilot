@@ -24,4 +24,6 @@ export type LinhaCaderno = {
   lancamento: Lancamento;
   quitado: boolean;
   quitadoEm: string | null;
+  /** Quanto ainda falta pagar deste fiado (0 se quitado ou se for pagamento). */
+  restaCentavos: number;
 };

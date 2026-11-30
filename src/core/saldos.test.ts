@@ -26,6 +26,7 @@ test("caderno quita fiados mais antigos primeiro", () => {
 test("pagamento parcial não quita", () => {
   const cad = caderno("m", [l("fiado", 2500, "2026-11-01"), l("pagamento", 1000, "2026-11-02")]);
   assert.equal(cad.linhas[0].quitado, false);
+  assert.equal(cad.linhas[0].restaCentavos, 1500);
   assert.equal(cad.saldoCentavos, 1500);
 });
 

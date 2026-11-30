@@ -22,7 +22,7 @@ export function saldoCliente(clienteId: string, lancs: Lancamento[]): number {
  * primeiro (FIFO); sobra de pagamento vira crédito e quita fiados futuros.
  */
 export function caderno(clienteId: string, lancs: Lancamento[]): { linhas: LinhaCaderno[]; saldoCentavos: number } {
-  const linhas: LinhaCaderno[] = doCliente(clienteId, lancs).map((l) => ({ lancamento: l, quitado: false, quitadoEm: null }));
+  const linhas: LinhaCaderno[] = doCliente(clienteId, lancs).map((l) => ({ lancamento: l, quitado: false, quitadoEm: null, restaCentavos: 0 }));
   const abertos: { linha: LinhaCaderno; resta: number }[] = [];
   let credito = 0;
   let saldo = 0;
@@ -38,6 +38,7 @@ export function caderno(clienteId: string, lancs: Lancamento[]): { linhas: Linha
         linha.quitado = true;
         linha.quitadoEm = l.data;
       } else {
+        linha.restaCentavos = resta;
         abertos.push({ linha, resta });
       }
     } else {
@@ -47,6 +48,7 @@ export function caderno(clienteId: string, lancs: Lancamento[]): { linhas: Linha
         const alvo = abertos[0];
         const usado = Math.min(disponivel, alvo.resta);
         alvo.resta -= usado;
+        alvo.linha.restaCentavos = alvo.resta;
         disponivel -= usado;
         if (alvo.resta === 0) {
           alvo.linha.quitado = true;
