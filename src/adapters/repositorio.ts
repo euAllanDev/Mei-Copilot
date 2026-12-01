@@ -1,5 +1,6 @@
 // Acesso ao banco. Toda função recebe o comercianteId e só enxerga os dados dele.
 import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { gerarDemo } from "@/core/demo.ts";
 import { db } from "@/db";
 import * as t from "@/db/schema";
 import type { Anotacao } from "@/core/anotacao.ts";
@@ -238,4 +239,51 @@ export async function obterRascunho(comercianteId: string, id: string) {
 export async function marcarRascunhoUsado(id: string): Promise<boolean> {
   const rs = await db.update(t.rascunhos).set({ usado: true }).where(and(eq(t.rascunhos.id, id), eq(t.rascunhos.usado, false))).returning();
   return rs.length > 0;
+}
+
+// ── Dados de exemplo ─────────────────────────────────────────────────────
+/** Marca as linhas criadas pelo modo demonstração (criado_em nunca é mostrado nas telas). */
+const MARCA_DEMO = new Date("2001-01-01T00:00:00Z");
+const meioDia = (dia: string) => new Date(`${dia}T15:00:00Z`);
+
+export async function temDadosDemo(comercianteId: string): Promise<boolean> {
+  const [r] = await db.select({ id: t.clientes.id }).from(t.clientes)
+    .where(and(eq(t.clientes.comercianteId, comercianteId), eq(t.clientes.criadoEm, MARCA_DEMO))).limit(1);
+  return !!r;
+}
+
+/** Cria o caderninho de exemplo. Só roda para quem ainda não tem nenhum cliente. */
+export async function carregarDemo(comercianteId: string, hoje: string): Promise<boolean> {
+  const demo = gerarDemo(hoje);
+  return db.transaction(async (tx) => {
+    const [existe] = await tx.select({ id: t.clientes.id }).from(t.clientes).where(eq(t.clientes.comercianteId, comercianteId)).limit(1);
+    if (existe) return false;
+    const ids: string[] = [];
+    for (const c of demo.clientes) {
+      const [r] = await tx.insert(t.clientes).values({ comercianteId, ...c, criadoEm: MARCA_DEMO }).returning({ id: t.clientes.id });
+      ids.push(r.id);
+    }
+    await tx.insert(t.lancamentos).values(demo.lancamentos.map((l) => ({
+      comercianteId, clienteId: l.cliente === null ? null : ids[l.cliente], tipo: l.tipo, valorCentavos: l.valorCentavos,
+      forma: l.forma, descricao: l.descricao, origem: "formulario" as const, data: l.data, criadoEm: MARCA_DEMO,
+    })));
+    await tx.insert(t.promessas).values(demo.promessas.map((p) => ({
+      clienteId: ids[p.cliente], dataPrometida: p.data, status: p.status, resolvidaEm: p.status === "aberta" ? null : meioDia(p.data),
+    })));
+    await tx.insert(t.cobrancas).values(demo.cobrancas.map((c) => ({
+      clienteId: ids[c.cliente], token: gerarToken(), valorCentavos: c.valorCentavos, tom: c.tom,
+      criadaEm: meioDia(c.enviada), enviadaEm: meioDia(c.enviada),
+      abertaEm: c.aberta ? meioDia(c.aberta) : null, pixCopiadoEm: c.pixCopiado ? meioDia(c.pixCopiado) : null,
+      jaPagueiEm: c.jaPaguei ? meioDia(c.jaPaguei) : null, confirmadaEm: c.confirmada ? meioDia(c.confirmada) : null,
+    })));
+    return true;
+  });
+}
+
+/** Apaga só o que o modo demonstração criou. */
+export async function limparDemo(comercianteId: string) {
+  await db.transaction(async (tx) => {
+    await tx.delete(t.lancamentos).where(and(eq(t.lancamentos.comercianteId, comercianteId), eq(t.lancamentos.criadoEm, MARCA_DEMO)));
+    await tx.delete(t.clientes).where(and(eq(t.clientes.comercianteId, comercianteId), eq(t.clientes.criadoEm, MARCA_DEMO)));
+  });
 }

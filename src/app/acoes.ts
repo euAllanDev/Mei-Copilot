@@ -179,3 +179,18 @@ export async function gerarCodigoWhatsapp(): Promise<{ ok: true; codigo: string;
   const codigo = await repo.criarCodigoVinculo(c.id);
   return { ok: true, codigo, link: `https://wa.me/${numero}?text=${encodeURIComponent(`VINCULAR ${codigo}`)}` };
 }
+
+// ── Modo demonstração ───────────────────────────────────────────────────
+export async function carregarDemoAcao(): Promise<{ ok: boolean; erro?: string }> {
+  const c = await exigirComerciante();
+  const ok = await repo.carregarDemo(c.id, hojeSP(new Date()));
+  revalidatePath("/", "layout");
+  return ok ? { ok } : { ok, erro: "Os dados de exemplo só podem ser carregados num caderno vazio." };
+}
+
+export async function limparDemoAcao(): Promise<{ ok: boolean }> {
+  const c = await exigirComerciante();
+  await repo.limparDemo(c.id);
+  revalidatePath("/", "layout");
+  return { ok: true };
+}

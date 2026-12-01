@@ -14,6 +14,19 @@ export default async function PaginaCobranca({ params }: { params: Promise<{ tok
   const dados = token.length >= 20 ? await obterCobrancaPublica(token) : null;
   const ativa = dados && cobrancaAtiva({ criadaEm: dados.cobranca.criadaEm, confirmadaEm: dados.cobranca.confirmadaEm }, new Date()) && dados.saldoCentavos > 0;
 
+  if (dados?.cobranca.confirmadaEm) {
+    const dia = dados.cobranca.confirmadaEm.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" });
+    return (
+      <main className="publica">
+        <span className="pequeno muted" style={{ letterSpacing: ".1em", textTransform: "uppercase" }}>{dados.comerciante.nomeNegocio}</span>
+        <p className="numero verde" style={{ fontSize: "3rem" }}>✓</p>
+        <h1>Pagamento confirmado</h1>
+        <p className="muted">{dados.comerciante.nomeNegocio} confirmou o seu pagamento em {dia}. Obrigado, {primeiroNome(dados.cliente.nome)}!</p>
+        {dados.saldoCentavos > 0 && <p className="aviso amarelo">Ainda fica em aberto {formatarReais(dados.saldoCentavos)}.</p>}
+      </main>
+    );
+  }
+
   if (!dados || !ativa) {
     return (
       <main className="publica">

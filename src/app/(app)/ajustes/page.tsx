@@ -1,8 +1,10 @@
+import { temDadosDemo } from "@/adapters/repositorio";
 import { sair } from "../../acoes";
 import { exigirComerciante } from "../../sessao";
 import { FormNegocio } from "./form-negocio";
 import { Notificacoes } from "./notificacoes";
 import { LigarWhatsapp } from "./whatsapp";
+import { ModoDemo } from "./demo";
 
 export default async function Ajustes() {
   const c = await exigirComerciante();
@@ -20,6 +22,7 @@ export default async function Ajustes() {
 
       <Notificacoes chavePublica={process.env.VAPID_PUBLIC_KEY ?? ""} />
       <LigarWhatsapp ligado={c.whatsapp} disponivel={!!process.env.WHATSAPP_PHONE_NUMBER_ID} />
+      <ModoDemo temDemo={await temDadosDemo(c.id)} />
 
       <form action={sair}>
         <button className="btn perigo">Sair</button>
