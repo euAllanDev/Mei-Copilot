@@ -34,9 +34,14 @@ export function Cobrar({ clienteId, temTelefone, temPix }: { clienteId: string; 
       </div>
       <p className="pequeno muted">
         A mensagem vai com um link onde o cliente vê o valor{temPix ? " e o Pix pronto" : ""}. Você acompanha aqui se ele abriu e se disse que pagou.
-        {!temPix && " Cadastre sua chave Pix em Ajustes para o Pix ir junto."}
         {!temTelefone && " Como o cliente não tem WhatsApp cadastrado, você escolhe o contato na hora."}
       </p>
+      {!temPix && (
+        <div className="aviso amarelo pilha" style={{ gap: 8 }}>
+          <span><strong>Sem chave Pix:</strong> o cliente não vai ver o QR nem o botão de copiar.</span>
+          <a className="btn secundario pequeno" href="/ajustes">Cadastrar chave Pix</a>
+        </div>
+      )}
       {erro && <span className="aviso amarelo">{erro}</span>}
       <button type="button" className="btn verde" disabled={enviando} onClick={() => enviar("whatsapp")}>{enviando ? "Preparando…" : "Enviar pelo WhatsApp"}</button>
       <button type="button" className="btn secundario" disabled={enviando} onClick={() => enviar("compartilhar")}>Mandar por outro app</button>
