@@ -4,7 +4,7 @@ import { atualizarNegocio } from "../../acoes";
 import { detectarChave } from "@/core/chave-pix.ts";
 import { gerarPixCopiaECola } from "@/core/pix.ts";
 import { CampoChavePix } from "../../componentes/campo-chave-pix";
-import { QrPix } from "../../componentes/qr-pix";
+import { ChavePixCopiavel, QrPix } from "../../componentes/qr-pix";
 
 export function FormNegocio(p: { nomeNegocio: string; cidade: string; chavePix: string }) {
   const [estado, acao, enviando] = useActionState(atualizarNegocio, { ok: false } as { ok: boolean; erro?: string });
@@ -33,6 +33,7 @@ export function FormNegocio(p: { nomeNegocio: string; cidade: string; chavePix: 
           <span className="pequeno muted">O QR do seu Pix aparece aqui assim que a chave estiver completa.</span>
         )}
       </div>
+      {payload && <ChavePixCopiavel rotulo={d.rotulo} exibicao={d.exibicao} chave={d.chave} />}
       {estado.erro && <span className="erro">{estado.erro}</span>}
       {estado.ok && <span className="aviso verde">Salvo.</span>}
       <button className="btn" disabled={enviando || (d.tipo !== "vazia" && !d.valida)}>{enviando ? "Salvando…" : "Salvar"}</button>

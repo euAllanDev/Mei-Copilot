@@ -6,6 +6,7 @@ import { cobrancaAtiva, primeiroNome } from "@/core/cobranca.ts";
 import { formatarReais } from "@/core/dinheiro.ts";
 import { gerarPixCopiaECola } from "@/core/pix.ts";
 import { AcoesCliente } from "./acoes-cliente";
+import { ChavePixCopiavel } from "../../componentes/qr-pix";
 
 export const metadata: Metadata = { title: "Cobrança", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
@@ -47,6 +48,7 @@ export default async function PaginaCobranca({ params }: { params: Promise<{ tok
   const pix = comerciante.chavePix
     ? gerarPixCopiaECola({ chave: chaveNormalizada(comerciante.chavePix), nome: comerciante.nomeNegocio, cidade: comerciante.cidade, valorCentavos: saldoCentavos })
     : null;
+  const chaveInfo = comerciante.chavePix ? detectarChave(comerciante.chavePix) : null;
   const qr = pix ? await QRCode.toDataURL(pix, { margin: 1, width: 480, errorCorrectionLevel: "M" }) : null;
 
   return (
@@ -61,6 +63,7 @@ export default async function PaginaCobranca({ params }: { params: Promise<{ tok
         <>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="qr" src={qr} alt="QR Code do Pix" />
+          {chaveInfo?.valida && <ChavePixCopiavel rotulo={chaveInfo.rotulo} exibicao={chaveInfo.exibicao} chave={chaveInfo.chave} />}
           <div className="copia" aria-label="Pix copia e cola">{pix}</div>
         </>
       ) : (

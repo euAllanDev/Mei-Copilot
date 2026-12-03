@@ -11,7 +11,7 @@ export default async function PaginaReceber() {
       <Link href="/inicio" className="pequeno muted">← Início</Link>
       <h1>Receber Pix</h1>
       {d.valida ? (
-        <Receber chave={d.chave} chaveExibicao={`${d.rotulo}: ${d.exibicao}`} nome={c.nomeNegocio} cidade={c.cidade} />
+        <Receber chave={d.chave} chaveExibicao={d.exibicao} chaveRotulo={d.rotulo} nome={c.nomeNegocio} cidade={c.cidade} />
       ) : (
         <section className="card">
           <p>Para gerar o QR, cadastre sua chave Pix uma vez.</p>
