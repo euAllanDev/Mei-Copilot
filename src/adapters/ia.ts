@@ -7,6 +7,12 @@ const MODELO_GEMINI = process.env.GEMINI_MODELO ?? "gemini-flash-lite-latest";
 
 export type FalhaIA = "cota" | "invalido" | "vazio" | "rede";
 
+async function registrarFalha(onde: string, r: Response) {
+  let corpo = "";
+  try { corpo = (await r.text()).slice(0, 300); } catch {}
+  console.error(`[ia] ${onde} falhou: HTTP ${r.status} ${corpo}`);
+}
+
 export async function transcrever(
   audio: Blob,
   cfg: { groqKey: string },
@@ -26,7 +32,7 @@ export async function transcrever(
       body: fd,
     });
     if (r.status === 429) return { ok: false, motivo: "cota" };
-    if (!r.ok) return { ok: false, motivo: "rede" };
+    if (!r.ok) { await registrarFalha("transcrição", r); return { ok: false, motivo: "rede" }; }
     const corpo = (await r.json()) as { text?: unknown };
     const texto = typeof corpo.text === "string" ? corpo.text.trim() : "";
     return texto ? { ok: true, texto } : { ok: false, motivo: "vazio" };
@@ -75,11 +81,12 @@ async function viaGemini(texto: string, hoje: string, chave: string, f: typeof f
       }),
     });
     if (r.status === 429) return { ok: false, motivo: "cota" };
-    if (!r.ok) return { ok: false, motivo: "rede" };
+    if (!r.ok) { await registrarFalha("gemini", r); return { ok: false, motivo: "rede" }; }
     const corpo = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
     const bruto = lerJson(corpo.candidates?.[0]?.content?.parts?.[0]?.text);
     return bruto ? { ok: true, bruto } : { ok: false, motivo: "invalido" };
-  } catch {
+  } catch (e) {
+    console.error("[ia] transcrição: erro de rede", e);
     return { ok: false, motivo: "rede" };
   }
 }
@@ -109,11 +116,12 @@ export async function interpretar(
     if (r.status === 429) {
       return cfg.geminiKey ? viaGemini(frase, hoje, cfg.geminiKey, f) : { ok: false, motivo: "cota" };
     }
-    if (!r.ok) return { ok: false, motivo: "rede" };
+    if (!r.ok) { await registrarFalha("interpretação", r); return { ok: false, motivo: "rede" }; }
     const corpo = (await r.json()) as { choices?: { message?: { content?: string } }[] };
     const bruto = lerJson(corpo.choices?.[0]?.message?.content);
     return bruto ? { ok: true, bruto } : { ok: false, motivo: "invalido" };
-  } catch {
+  } catch (e) {
+    console.error("[ia] interpretação: erro de rede", e);
     return { ok: false, motivo: "rede" };
   }
 }
