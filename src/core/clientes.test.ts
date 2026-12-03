@@ -22,3 +22,13 @@ test("igualdade exata vence prefixo", () => {
   const cs = [c("1", "Maria"), c("2", "Maria Silva")];
   assert.deepEqual(buscarClientes("maria", cs).map((x) => x.id), ["1"]);
 });
+
+test("formas de tratamento não atrapalham", () => {
+  const cs = [c("1", "Seu Severino"), c("2", "Dona Maria Souza"), c("3", "Seu João Batista"), c("4", "Maria do Bar")];
+  assert.deepEqual(buscarClientes("Severino", cs).map((x) => x.id), ["1"]);
+  assert.deepEqual(buscarClientes("seu severino", cs).map((x) => x.id), ["1"]);
+  assert.deepEqual(buscarClientes("Dona Maria", cs).map((x) => x.id), ["2", "4"]);
+  assert.deepEqual(buscarClientes("maria souza", cs).map((x) => x.id), ["2"]);
+  assert.deepEqual(buscarClientes("joao batista", cs).map((x) => x.id), ["3"]);
+  assert.deepEqual(buscarClientes("Sr. João", cs).map((x) => x.id), ["3"]);
+});

@@ -111,3 +111,11 @@ test("resumoRascunho", () => {
   assert.ok(ok.includes("R$ 50,00") && ok.includes("João") && ok.includes("04/12"));
   assert.ok(n(resumoRascunho(rascunhoDaIA({ tipo: "venda" }, clientes, hoje))).toLowerCase().includes("valor"));
 });
+
+test("formulário com nome sem 'Seu' usa o cliente que já existe", () => {
+  const cs = [c("9", "Seu Severino")];
+  const v = validarAnotacao({ tipo: "fiado", valor: "28", clienteNome: "severino" }, cs, hoje);
+  assert.ok(v.ok && v.anotacao.clienteId === "9" && v.anotacao.clienteNovo === null);
+  const r = rascunhoDaIA({ tipo: "fiado", cliente: "Severino", valor: 28 }, cs, hoje);
+  assert.equal(r.clienteId, "9");
+});

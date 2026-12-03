@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useActionState, useEffect, useMemo, useState } from "react";
 import type { Rascunho } from "@/core/anotacao.ts";
-import { chaveNome } from "@/core/clientes.ts";
+import { chaveNome, mesmoCliente } from "@/core/clientes.ts";
 import { formatarReais, paraCentavos } from "@/core/dinheiro.ts";
 import type { Cliente, Forma, TipoLancamento } from "@/core/tipos.ts";
 import { salvarAnotacao, type EstadoSalvar } from "../../acoes";
@@ -54,7 +54,7 @@ export function FormAnotacao(p: {
     if (!k || clienteAtual) return [];
     return p.clientes.filter((c) => chaveNome(c.nome).includes(k)).slice(0, 5);
   }, [clienteNome, clienteAtual, p.clientes]);
-  const exato = p.clientes.find((c) => chaveNome(c.nome) === chaveNome(clienteNome));
+  const exato = mesmoCliente(clienteNome, p.clientes);
   const clienteNovo = precisaCliente && !clienteAtual && !exato && clienteNome.trim().length > 0;
 
   const valorCent = paraCentavos(valor);

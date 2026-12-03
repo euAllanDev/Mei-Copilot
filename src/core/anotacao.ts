@@ -1,4 +1,4 @@
-import { buscarClientes, chaveNome } from "./clientes.ts";
+import { buscarClientes, mesmoCliente } from "./clientes.ts";
 import { diaDaSemana, diasEntre, somarDias } from "./datas.ts";
 import { formatarReais, paraCentavos } from "./dinheiro.ts";
 import { normalizarTelefone } from "./telefone.ts";
@@ -175,9 +175,9 @@ export function validarAnotacao(
       if (clientes.some((c) => c.id === id)) clienteId = id;
       else erros.cliente = "Cliente não encontrado.";
     } else if (nome) {
-      const igual = clientes.filter((c) => chaveNome(c.nome) === chaveNome(nome));
-      if (igual.length === 1) {
-        clienteId = igual[0].id;
+      const igual = mesmoCliente(nome, clientes);
+      if (igual) {
+        clienteId = igual.id;
       } else {
         const telBruto = texto(form.telefone);
         const telefone = telBruto ? normalizarTelefone(telBruto) : null;
