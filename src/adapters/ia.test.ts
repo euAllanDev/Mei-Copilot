@@ -71,3 +71,20 @@ test("transcrever: vazio, cota e rede", async () => {
   assert.deepEqual(await transcrever(audio, { groqKey: "k" }, fetchFalso([new Error("x")]).f), { ok: false, motivo: "rede" });
   assert.deepEqual(await transcrever(new Blob([]), { groqKey: "k" }, fetchFalso([]).f), { ok: false, motivo: "vazio" });
 });
+
+test("interpretar: modelo sem acesso (404) passa para o próximo", async () => {
+  const sem = json({ error: { code: "model_not_found" } }, 404);
+  const { f, chamadas } = fetchFalso([sem, conteudo('{"tipo":"venda","valor":10}')]);
+  const r = await interpretar("vendi 10", "2026-11-27", { groqKey: "k" }, f);
+  assert.deepEqual(r, { ok: true, bruto: { tipo: "venda", valor: 10 } });
+  const m1 = JSON.parse(String(chamadas[0].init.body)).model;
+  const m2 = JSON.parse(String(chamadas[1].init.body)).model;
+  assert.notEqual(m1, m2);
+});
+
+test("transcrever: modelo sem acesso (404) passa para o próximo", async () => {
+  const { f, chamadas } = fetchFalso([json({}, 404), json({ text: "oi" })]);
+  const r = await transcrever(new Blob(["abc"], { type: "audio/webm" }), { groqKey: "k" }, f);
+  assert.deepEqual(r, { ok: true, texto: "oi" });
+  assert.equal((chamadas[1].init.body as FormData).get("model"), "whisper-large-v3");
+});

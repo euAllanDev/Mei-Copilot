@@ -2,7 +2,11 @@
 // Só usa fetch, sem SDK. A saída é "bruta": quem valida é src/core/anotacao.ts.
 
 const GROQ = "https://api.groq.com/openai/v1";
-const MODELO_TEXTO = process.env.GROQ_MODELO ?? "llama-3.3-70b-versatile";
+// Modelos tentados em ordem: se a chave não tiver acesso a um (HTTP 404), passa para o próximo.
+const MODELOS_TEXTO = process.env.GROQ_MODELO
+  ? [process.env.GROQ_MODELO]
+  : ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"];
+const MODELOS_AUDIO = ["whisper-large-v3-turbo", "whisper-large-v3"];
 const MODELO_GEMINI = process.env.GEMINI_MODELO ?? "gemini-flash-lite-latest";
 
 export type FalhaIA = "cota" | "invalido" | "vazio" | "rede";
@@ -19,24 +23,29 @@ export async function transcrever(
   f: typeof fetch = fetch,
 ): Promise<{ ok: true; texto: string } | { ok: false; motivo: Exclude<FalhaIA, "invalido"> }> {
   if (audio.size === 0) return { ok: false, motivo: "vazio" };
-  const fd = new FormData();
   const ext = audio.type.includes("ogg") ? "ogg" : audio.type.includes("mp4") || audio.type.includes("m4a") ? "m4a" : "webm";
-  fd.append("file", audio, `audio.${ext}`);
-  fd.append("model", "whisper-large-v3-turbo");
-  fd.append("language", "pt");
-  fd.append("response_format", "json");
   try {
-    const r = await f(`${GROQ}/audio/transcriptions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${cfg.groqKey}` },
-      body: fd,
-    });
-    if (r.status === 429) return { ok: false, motivo: "cota" };
-    if (!r.ok) { await registrarFalha("transcrição", r); return { ok: false, motivo: "rede" }; }
-    const corpo = (await r.json()) as { text?: unknown };
-    const texto = typeof corpo.text === "string" ? corpo.text.trim() : "";
-    return texto ? { ok: true, texto } : { ok: false, motivo: "vazio" };
-  } catch {
+    for (const modelo of MODELOS_AUDIO) {
+      const fd = new FormData();
+      fd.append("file", audio, `audio.${ext}`);
+      fd.append("model", modelo);
+      fd.append("language", "pt");
+      fd.append("response_format", "json");
+      const r = await f(`${GROQ}/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfg.groqKey}` },
+        body: fd,
+      });
+      if (r.status === 404) { await registrarFalha(`transcrição (${modelo})`, r); continue; }
+      if (r.status === 429) return { ok: false, motivo: "cota" };
+      if (!r.ok) { await registrarFalha("transcrição", r); return { ok: false, motivo: "rede" }; }
+      const corpo = (await r.json()) as { text?: unknown };
+      const texto = typeof corpo.text === "string" ? corpo.text.trim() : "";
+      return texto ? { ok: true, texto } : { ok: false, motivo: "vazio" };
+    }
+    return { ok: false, motivo: "rede" };
+  } catch (e) {
+    console.error("[ia] transcrição: erro de rede", e);
     return { ok: false, motivo: "rede" };
   }
 }
@@ -100,26 +109,30 @@ export async function interpretar(
   const frase = texto.trim().slice(0, 500);
   if (!frase) return { ok: false, motivo: "vazio" };
   try {
-    const r = await f(`${GROQ}/chat/completions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${cfg.groqKey}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: MODELO_TEXTO,
-        temperature: 0,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: instrucoes(hoje) },
-          { role: "user", content: frase },
-        ],
-      }),
-    });
-    if (r.status === 429) {
-      return cfg.geminiKey ? viaGemini(frase, hoje, cfg.geminiKey, f) : { ok: false, motivo: "cota" };
+    for (const modelo of MODELOS_TEXTO) {
+      const r = await f(`${GROQ}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${cfg.groqKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: modelo,
+          temperature: 0,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: instrucoes(hoje) },
+            { role: "user", content: frase },
+          ],
+        }),
+      });
+      if (r.status === 404) { await registrarFalha(`interpretação (${modelo})`, r); continue; }
+      if (r.status === 429) {
+        return cfg.geminiKey ? viaGemini(frase, hoje, cfg.geminiKey, f) : { ok: false, motivo: "cota" };
+      }
+      if (!r.ok) { await registrarFalha("interpretação", r); return { ok: false, motivo: "rede" }; }
+      const corpo = (await r.json()) as { choices?: { message?: { content?: string } }[] };
+      const bruto = lerJson(corpo.choices?.[0]?.message?.content);
+      return bruto ? { ok: true, bruto } : { ok: false, motivo: "invalido" };
     }
-    if (!r.ok) { await registrarFalha("interpretação", r); return { ok: false, motivo: "rede" }; }
-    const corpo = (await r.json()) as { choices?: { message?: { content?: string } }[] };
-    const bruto = lerJson(corpo.choices?.[0]?.message?.content);
-    return bruto ? { ok: true, bruto } : { ok: false, motivo: "invalido" };
+    return cfg.geminiKey ? viaGemini(frase, hoje, cfg.geminiKey, f) : { ok: false, motivo: "rede" };
   } catch (e) {
     console.error("[ia] interpretação: erro de rede", e);
     return { ok: false, motivo: "rede" };
