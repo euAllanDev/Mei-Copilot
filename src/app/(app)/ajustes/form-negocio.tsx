@@ -25,8 +25,7 @@ export function FormNegocio(p: { nomeNegocio: string; cidade: string; chavePix: 
             <QrPix payload={payload} tamanho={168} />
             <div className="pilha" style={{ gap: 4 }}>
               <strong>{nome || "Seu negócio"}</strong>
-              <span className="pequeno muted">{d.rotulo}: {d.exibicao}</span>
-              <span className="pequeno muted">Teste: aponte a câmera do app do banco.</span>
+              <span className="pequeno muted">Teste apontando a câmera do app do banco.</span>
             </div>
           </>
         ) : (
