@@ -49,4 +49,7 @@ test("primeiroNome", () => {
   assert.equal(primeiroNome("  maria souza "), "Maria");
   assert.equal(primeiroNome("ZÉ"), "Zé");
   assert.equal(primeiroNome(""), "");
+  assert.equal(primeiroNome("Seu João Batista"), "Seu João");
+  assert.equal(primeiroNome("dona maria souza"), "Dona Maria");
+  assert.equal(primeiroNome("Seu"), "Seu");
 });

@@ -44,7 +44,13 @@ export function cobrancaAtiva(c: { criadaEm: Date; confirmadaEm: Date | null }, 
   return agora.getTime() - c.criadaEm.getTime() <= VALIDADE_MS;
 }
 
+const TRATAMENTOS = new Set(["seu", "sr", "sr.", "senhor", "dona", "dn", "sra", "sra.", "senhora", "tia", "tio"]);
+
+/** Primeiro nome para cumprimentar; mantém "Seu"/"Dona": "Seu João Batista" → "Seu João". */
 export function primeiroNome(nome: string): string {
-  const p = nome.trim().split(/\s+/)[0] ?? "";
-  return p ? p[0].toLocaleUpperCase("pt-BR") + p.slice(1).toLocaleLowerCase("pt-BR") : "";
+  const cap = (p: string) => p[0].toLocaleUpperCase("pt-BR") + p.slice(1).toLocaleLowerCase("pt-BR");
+  const partes = nome.trim().split(/\s+/).filter(Boolean);
+  if (partes.length === 0) return "";
+  if (partes.length > 1 && TRATAMENTOS.has(partes[0].toLowerCase())) return `${cap(partes[0])} ${cap(partes[1])}`;
+  return cap(partes[0]);
 }
