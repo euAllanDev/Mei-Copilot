@@ -23,7 +23,7 @@ export default async function PaginaAnotar({ searchParams }: { searchParams: Pro
   }
   if (!rascunho && (sp.tipo || sp.cliente)) {
     const cli = clientes.find((x) => x.id === sp.cliente);
-    rascunho = rascunhoDaIA({ tipo: sp.tipo, cliente: cli?.nome }, clientes, hoje);
+    rascunho = rascunhoDaIA({ tipo: sp.tipo, cliente: cli?.nome, valor: sp.valor ? Number(sp.valor) : undefined, forma: sp.forma }, clientes, hoje);
     rascunho.avisos = [];
     if (cli) { rascunho.clienteId = cli.id; rascunho.opcoesCliente = []; }
   }

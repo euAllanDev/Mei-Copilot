@@ -1,3 +1,4 @@
+import { detectarChave } from "@/core/chave-pix.ts";
 import type { Metadata } from "next";
 import QRCode from "qrcode";
 import { obterCobrancaPublica, registrarEventoCobranca } from "@/adapters/repositorio";
@@ -8,6 +9,11 @@ import { AcoesCliente } from "./acoes-cliente";
 
 export const metadata: Metadata = { title: "Cobrança", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
+
+function chaveNormalizada(bruta: string): string {
+  const d = detectarChave(bruta);
+  return d.valida ? d.chave : bruta;
+}
 
 export default async function PaginaCobranca({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -39,7 +45,7 @@ export default async function PaginaCobranca({ params }: { params: Promise<{ tok
   await registrarEventoCobranca(token, "aberta");
   const { comerciante, cliente, saldoCentavos } = dados;
   const pix = comerciante.chavePix
-    ? gerarPixCopiaECola({ chave: comerciante.chavePix, nome: comerciante.nomeNegocio, cidade: comerciante.cidade, valorCentavos: saldoCentavos })
+    ? gerarPixCopiaECola({ chave: chaveNormalizada(comerciante.chavePix), nome: comerciante.nomeNegocio, cidade: comerciante.cidade, valorCentavos: saldoCentavos })
     : null;
   const qr = pix ? await QRCode.toDataURL(pix, { margin: 1, width: 480, errorCorrectionLevel: "M" }) : null;
 

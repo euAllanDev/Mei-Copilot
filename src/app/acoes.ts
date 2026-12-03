@@ -8,6 +8,7 @@ import { rascunhoDaIA, validarAnotacao, type Rascunho } from "@/core/anotacao.ts
 import { linkWhatsApp, mensagemCobranca, primeiroNome, type Tom } from "@/core/cobranca.ts";
 import { hojeSP } from "@/core/datas.ts";
 import { paraCentavos } from "@/core/dinheiro.ts";
+import { detectarChave } from "@/core/chave-pix.ts";
 import { normalizarTelefone } from "@/core/telefone.ts";
 import { saldoCliente } from "@/core/saldos.ts";
 import { signOut } from "@/auth";
@@ -19,6 +20,14 @@ const txt = (fd: FormData, k: string) => {
   return typeof v === "string" ? v.trim() : "";
 };
 
+/** Lê a chave Pix do formulário já no formato certo. Vazia vira null. */
+function chavePixDoForm(fd: FormData): { chave: string | null; erro?: string } {
+  const d = detectarChave(txt(fd, "chavePix"));
+  if (d.tipo === "vazia") return { chave: null };
+  if (!d.valida) return { chave: null, erro: d.dica ?? "Chave Pix inválida." };
+  return { chave: d.chave };
+}
+
 // ── Cadastro ─────────────────────────────────────────────────────────────
 export async function cadastrarNegocio(_: { erros: Record<string, string> }, fd: FormData) {
   const usuarioId = await exigirUsuario();
@@ -28,9 +37,11 @@ export async function cadastrarNegocio(_: { erros: Record<string, string> }, fd:
   if (!nomeNegocio) erros.nomeNegocio = "Informe o nome do negócio.";
   if (!cidade) erros.cidade = "Informe a cidade.";
   if (fd.get("termo") !== "on") erros.termo = "Aceite o termo do piloto para continuar.";
+  const pix = chavePixDoForm(fd);
+  if (pix.erro) erros.chavePix = pix.erro;
   if (Object.keys(erros).length) return { erros };
   if (!(await repo.obterComerciante(usuarioId))) {
-    await repo.criarComerciante(usuarioId, { nomeNegocio, cidade, chavePix: txt(fd, "chavePix") || null });
+    await repo.criarComerciante(usuarioId, { nomeNegocio, cidade, chavePix: pix.chave });
   }
   redirect("/inicio");
 }
@@ -40,7 +51,9 @@ export async function atualizarNegocio(_: { ok: boolean; erro?: string }, fd: Fo
   const nomeNegocio = txt(fd, "nomeNegocio").slice(0, 60);
   const cidade = txt(fd, "cidade").slice(0, 40);
   if (!nomeNegocio || !cidade) return { ok: false, erro: "Nome e cidade são obrigatórios." };
-  await repo.atualizarComerciante(c.id, { nomeNegocio, cidade, chavePix: txt(fd, "chavePix") || null });
+  const pix = chavePixDoForm(fd);
+  if (pix.erro) return { ok: false, erro: "Chave Pix: " + pix.erro };
+  await repo.atualizarComerciante(c.id, { nomeNegocio, cidade, chavePix: pix.chave });
   revalidatePath("/", "layout");
   return { ok: true };
 }
